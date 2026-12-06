@@ -55,6 +55,8 @@ export async function POST(req: Request) {
       const enc = new TextEncoder();
       const emit = (e: ChatEvent) => controller.enqueue(enc.encode(JSON.stringify(e) + "\n"));
       const ctx: ToolContext = { refs, emit, searches: 0 };
+      // Something right away, so the connection opens and the customer sees progress.
+      emit({ type: "status", text: "Thinking…" });
       try {
         for (let round = 0; round < MAX_ROUNDS; round++) {
           const last = round === MAX_ROUNDS - 1;

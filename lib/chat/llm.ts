@@ -91,9 +91,17 @@ export function callModel(p: ChatProvider, call: ModelCall): Promise<ModelTurn> 
  * from two models. Returns which model answered, so the next round of the
  * same message can start there.
  */
+// A model that just timed out or is over capacity is skipped for a few minutes
+// (per server instance), so customers don't each wait for it to fail.
+const COOLDOWN_MS = 3 * 60_000;
+const resting = new Map<ChatProvider, number>();
+
 export async function callWithFallback(order: ChatProvider[], call: ModelCall): Promise<{ turn: ModelTurn; provider: ChatProvider }> {
   let last: unknown = null;
-  for (const p of order) {
+  const now = Date.now();
+  const awake = order.filter((p) => (resting.get(p) || 0) < now);
+  // If every model is resting, try them all anyway rather than fail outright.
+  for (const p of awake.length ? awake : order) {
     let wrote = false;
     try {
       const turn = await callModel(p, {
@@ -103,10 +111,13 @@ export async function callWithFallback(order: ChatProvider[], call: ModelCall): 
           call.onText(d);
         },
       });
+      console.info(`[chat] answered by ${p}`);
       return { turn, provider: p };
     } catch (e) {
       if (call.signal.aborted || wrote) throw e;
       console.warn(`[chat] ${p} failed, trying the next model:`, (e as Error).message?.slice(0, 300));
+      const status = (e as { status?: number }).status;
+      if (status === 504 || status === 429 || status === 503 || status === 529) resting.set(p, Date.now() + COOLDOWN_MS);
       last = e;
     }
   }
@@ -116,8 +127,10 @@ export async function callWithFallback(order: ChatProvider[], call: ModelCall): 
 // ---- K2 Horizon (IFM) and Qwen on Groq: OpenAI-compatible chat completions ----
 
 const COMPAT = {
-  k2: { base: () => env("K2_API_URL") || "https://api.ifm.ai/v1", key: k2Key, firstByteMs: 45_000 },
-  qwen: { base: () => env("GROQ_API_URL") || "https://api.groq.com/openai/v1", key: groqKey, firstByteMs: 25_000 },
+  // answerMs: how long the model may go without starting its visible answer or a tool
+  // call (hidden reasoning doesn't count). maxMs: cap on the whole call.
+  k2: { base: () => env("K2_API_URL") || "https://api.ifm.ai/v1", key: k2Key, answerMs: Number(env("K2_ANSWER_MS")) || 30_000, maxMs: 60_000 },
+  qwen: { base: () => env("GROQ_API_URL") || "https://api.groq.com/openai/v1", key: groqKey, answerMs: 20_000, maxMs: 50_000 },
 } as const;
 
 type OAIToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
@@ -217,7 +230,7 @@ async function callOpenAICompat(p: "k2" | "qwen", call: ModelCall, extras = true
     tools: openAITools(call.tools),
     tool_choice: call.allowTools ? "auto" : "none",
     stream: true,
-    max_tokens: k2 ? 8192 : 4096,
+    max_tokens: 4096,
     ...(k2 ? { temperature: 1.0, top_p: 0.95 } : { temperature: 0.4 }),
   };
   if (extras) {
@@ -225,15 +238,18 @@ async function callOpenAICompat(p: "k2" | "qwen", call: ModelCall, extras = true
     else body.reasoning_format = "hidden";
   }
 
-  // Give up on a model that hasn't started answering in time, so the next one can.
+  // Give up on a model that hasn't started answering in time (reasoning models can
+  // think for minutes), or runs too long overall, so the next one can take over.
   const ctrl = new AbortController();
   const onAbort = () => ctrl.abort();
   call.signal.addEventListener("abort", onAbort);
   let timedOut = false;
-  const timer = setTimeout(() => {
+  const stop = () => {
     timedOut = true;
     ctrl.abort();
-  }, cfg.firstByteMs);
+  };
+  const timer = setTimeout(stop, cfg.answerMs);
+  const cap = setTimeout(stop, cfg.maxMs);
 
   try {
     let res: Response;
@@ -253,6 +269,7 @@ async function callOpenAICompat(p: "k2" | "qwen", call: ModelCall, extras = true
       // An optional parameter the endpoint doesn't know: retry once without the extras.
       if (res.status === 400 && extras && /reasoning|chat_template|unknown|unsupported|property/i.test(text)) {
         clearTimeout(timer);
+        clearTimeout(cap);
         call.signal.removeEventListener("abort", onAbort);
         return callOpenAICompat(p, call, false);
       }
@@ -270,7 +287,13 @@ async function callOpenAICompat(p: "k2" | "qwen", call: ModelCall, extras = true
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
-    let gotAny = false;
+    let answering = false;
+    const started = () => {
+      if (!answering) {
+        answering = true;
+        clearTimeout(timer);
+      }
+    };
     for (;;) {
       let chunk: ReadableStreamReadResult<Uint8Array>;
       try {
@@ -280,10 +303,6 @@ async function callOpenAICompat(p: "k2" | "qwen", call: ModelCall, extras = true
         throw e;
       }
       if (chunk.done) break;
-      if (!gotAny) {
-        gotAny = true;
-        clearTimeout(timer); // it's answering; reasoning models may then think for a while
-      }
       buf += dec.decode(chunk.value, { stream: true });
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() || "";
@@ -302,7 +321,11 @@ async function callOpenAICompat(p: "k2" | "qwen", call: ModelCall, extras = true
         if (!d) continue;
         const r = (d.reasoning_content ?? d.reasoning) as string | undefined;
         if (typeof r === "string") reasoning += r;
-        if (typeof d.content === "string" && d.content) filter.push(d.content);
+        if (typeof d.content === "string" && d.content) {
+          started();
+          filter.push(d.content);
+        }
+        if (Array.isArray(d.tool_calls) && d.tool_calls.length) started();
         for (const tc of (d.tool_calls || []) as { index?: number; id?: string; function?: { name?: string; arguments?: string } }[]) {
           const i = tc.index ?? calls.size;
           const cur = calls.get(i) || { id: "", name: "", args: "" };
@@ -336,6 +359,7 @@ async function callOpenAICompat(p: "k2" | "qwen", call: ModelCall, extras = true
     return { content, wantsTools: content.some((b) => b.type === "tool_use") };
   } finally {
     clearTimeout(timer);
+    clearTimeout(cap);
     call.signal.removeEventListener("abort", onAbort);
   }
 }
