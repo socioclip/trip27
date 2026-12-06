@@ -12,7 +12,7 @@ export default function TripPanel() {
   const nights = hotel?.nights || 0;
   const flightAed = flight && flight.offer.total.currency === "AED" ? flight.offer.total.amount : 0;
   const hotelAed = hotel ? hotel.total : 0;
-  const total = flightAed + hotelAed;
+  const total = Math.round(flightAed + hotelAed);
   const dest = flight?.offer.slices[0]?.destination.city || (hotel ? "Jeddah" : "");
 
   return (
