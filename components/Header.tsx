@@ -12,6 +12,10 @@ export default function Header() {
             <PlaneIcon /> Flights
           </Link>
           <span className="px-3 py-2 rounded-lg text-muted/70 cursor-not-allowed" title="Coming soon">Hotels</span>
+          <Link href="/plan" className="px-3 py-2 rounded-lg inline-flex items-center gap-1.5 text-ink hover:bg-brand-50">
+            <span className="bg-gradient-to-r from-accent-500 via-[#ff3d7f] to-brand-500 bg-clip-text text-transparent font-extrabold">✦ Plan with AI</span>
+            <span className="rounded-full bg-accent-500/10 text-accent-600 text-[10px] font-bold px-1.5 py-0.5">New</span>
+          </Link>
         </nav>
         <div className="ml-auto flex items-center gap-2 text-sm">
           <span className="hidden sm:inline-flex chip">AED</span>
