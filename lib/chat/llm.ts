@@ -31,8 +31,8 @@ export interface ModelCall {
 const env = (k: string) => (process.env[k] || "").trim().replace(/^["']|["']$/g, "");
 const anthropicKey = () => env("ANTHROPIC_API_KEY");
 const geminiKey = () => env("GEMINI_API_KEY") || env("GOOGLE_API_KEY");
-const k2Key = () => env("K2_API_KEY") || env("IFM_API_KEY");
-const groqKey = () => env("GROQ_API_KEY");
+const k2Key = () => env("K2_API_KEY") || env("K2_API_TRIP27") || env("IFM_API_KEY");
+const groqKey = () => env("GROQ_API_KEY") || env("GROQ_API_TRIP27");
 
 const HAS_KEY: Record<ChatProvider, () => string> = { k2: k2Key, qwen: groqKey, gemini: geminiKey, anthropic: anthropicKey };
 const ALIASES: Record<string, ChatProvider> = {
