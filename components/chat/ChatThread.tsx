@@ -176,8 +176,27 @@ function Rich({ text }: { text: string }) {
   );
 }
 
+// **bold**, *italic*, [text](https://…) and bare https:// links. Only http(s) links are made clickable.
+const INLINE = /(\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"]|\*[^*\s][^*\n]*?\*)/g;
+
 function inline(s: string) {
-  return s.split(/(\*\*[^*]+\*\*)/g).map((part, i) => (part.startsWith("**") && part.endsWith("**") ? <b key={i}>{part.slice(2, -2)}</b> : <Fragment key={i}>{part}</Fragment>));
+  return s.split(INLINE).map((part, i) => {
+    if (!part) return null;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) return <b key={i}>{part.slice(2, -2)}</b>;
+    const md = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (md) return <ExtLink key={i} href={md[2]}>{md[1]}</ExtLink>;
+    if (/^https?:\/\//.test(part)) return <ExtLink key={i} href={part}>{part.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}</ExtLink>;
+    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) return <i key={i}>{part.slice(1, -1)}</i>;
+    return <Fragment key={i}>{part}</Fragment>;
+  });
+}
+
+function ExtLink({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer nofollow" className="font-semibold text-brand-600 underline decoration-brand-200 underline-offset-2 hover:decoration-brand-500 break-words">
+      {children}
+    </a>
+  );
 }
 
 /** The message box: grows with the text, Enter sends, Shift+Enter adds a line. */
