@@ -10,6 +10,7 @@ import type { CabinClass, ItineraryGroup, Offer, Place, SearchParams } from "../
 import { ProviderError } from "../types";
 import type { ChatEvent, ChatRef, HotelCard, OfferCard } from "./protocol";
 import { HOTELS, SNAPSHOT, almosaferUrl } from "../hotels/snapshot";
+import { webLookup } from "./lookup";
 
 // ---------------------------------------------------------------------------
 // The assistant's tools. They wrap the same code the website uses, so chat
@@ -83,6 +84,18 @@ export const TOOLS: Tool[] = [
     },
   },
   {
+    name: "travel_lookup",
+    description:
+      "Look up current travel information on the web: train and bus timetables (e.g. Haramain High Speed Railway between Jeddah, Makkah and Madinah), visa and entry rules, Umrah requirements, airport transfers, opening hours, local transport, events. Returns a short answer with source links. Not for flight or hotel prices: use the search tools for those.",
+    input_schema: {
+      type: "object",
+      properties: {
+        question: { type: "string", description: "The exact question to look up, with places and dates, e.g. 'Haramain train times Jeddah King Abdulaziz Airport station to Makkah on Friday 20 Dec 2026'." },
+      },
+      required: ["question"],
+    },
+  },
+  {
     name: "search_hotels",
     description:
       "DEMO: show hotels in Jeddah as cards. Prices are a snapshot from Almosafer.com for 20-21 Dec 2026 (AED per night incl. VAT), not live. Each card's Book button opens Almosafer, where the customer sees the live price for their dates and books; trip27 does not sell hotel rooms. Only Jeddah is available.",
@@ -142,6 +155,8 @@ export async function runTool(name: string, input: Input, ctx: ToolContext): Pro
       return fareDetails(String(input.ref || ""), ctx);
     case "search_hotels":
       return searchHotels(input, ctx);
+    case "travel_lookup":
+      return travelLookup(String(input.question || "").slice(0, 400));
     case "start_checkout":
       return startCheckout(String(input.ref || ""), ctx);
     default:
@@ -157,6 +172,7 @@ export function toolStatus(name: string, input: Input): string {
     return `Searching flights ${route}${s.length === 2 && input.trip === "round" ? " and back" : ""}…`;
   }
   if (name === "find_airports") return `Looking up "${String(input.query || "").slice(0, 40)}"…`;
+  if (name === "travel_lookup") return "Checking the latest info online…";
   if (name === "search_hotels") return `Finding stays in ${String(input.city || "Jeddah").slice(0, 30)}…`;
   if (name === "get_fare_details") return "Checking the latest price and fare rules…";
   if (name === "start_checkout") return "Preparing checkout…";
@@ -443,4 +459,22 @@ async function searchHotels(input: Input, ctx: ToolContext): Promise<string> {
     "Booking happens on Almosafer: each card's button opens Almosafer's results for these dates. trip27 doesn't sell these rooms.",
     ...shown.map((h) => `- ${h.name} (${h.type}, ${h.area}) | guest rating ${h.score}/10 from ${h.reviews} reviews | AED ${h.price}/night${h.was ? ` (was ${h.was}, -${Math.round((1 - h.price / h.was) * 100)}%)` : ""} | ${h.tags.join(", ")}`),
   ].filter(Boolean).join("\n");
+}
+
+// ---- travel_lookup ------------------------------------------------------------
+
+async function travelLookup(question: string): Promise<string> {
+  if (!question.trim()) return "No question given.";
+  try {
+    const r = await webLookup(question);
+    return [
+      `Web lookup (${r.via}) for: ${question}`,
+      r.answer,
+      r.sources.length ? "Sources:\n" + r.sources.map((s) => `- ${s}`).join("\n") : "",
+      "Tell the customer what you found in a few lines, name the source (prefer the official site), and say timetables can change so they should confirm before travelling. If the lookup didn't find the answer, say so and give the official site.",
+    ].filter(Boolean).join("\n\n");
+  } catch (e) {
+    console.warn("[chat] travel_lookup failed:", (e as Error).message);
+    return "The web lookup isn't available right now. Tell the customer you couldn't check it live, and point them to the official source (for Haramain trains: sar.hhr.sa or the HHR Train app).";
+  }
 }
