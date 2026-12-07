@@ -8,7 +8,8 @@ import { applyFilters, emptyFilters, groupOffers, sortGroups, type SortKey } fro
 import { cabinLabel, duration, formatMoney, hhmm, prettyDate, stopsLabel, timeBucket, todayYmd } from "../format";
 import type { CabinClass, ItineraryGroup, Offer, Place, SearchParams } from "../types";
 import { ProviderError } from "../types";
-import type { ChatEvent, ChatRef, OfferCard } from "./protocol";
+import type { ChatEvent, ChatRef, HotelCard, OfferCard } from "./protocol";
+import { HOTELS, SNAPSHOT, almosaferUrl } from "../hotels/snapshot";
 
 // ---------------------------------------------------------------------------
 // The assistant's tools. They wrap the same code the website uses, so chat
@@ -82,6 +83,31 @@ export const TOOLS: Tool[] = [
     },
   },
   {
+    name: "search_hotels",
+    description:
+      "DEMO: show hotels in Jeddah as cards. Prices are a snapshot from Almosafer.com for 20-21 Dec 2026 (AED per night incl. VAT), not live. Each card's Book button opens Almosafer, where the customer sees the live price for their dates and books; trip27 does not sell hotel rooms. Only Jeddah is available.",
+    input_schema: {
+      type: "object",
+      properties: {
+        city: { type: "string", description: "City name. Only Jeddah is in the demo." },
+        checkin: { type: "string", description: "YYYY-MM-DD." },
+        checkout: { type: "string", description: "YYYY-MM-DD, after checkin." },
+        adults: { type: "integer", minimum: 1, maximum: 8 },
+        max_price_aed: { type: "number", description: "Maximum price per night in AED." },
+        min_score: { type: "number", description: "Minimum guest rating out of 10, e.g. 8.5." },
+        area: { type: "string", description: "Neighbourhood or landmark, e.g. Corniche, Obhur, Tahlia, Airport, Al Balad." },
+        style: {
+          type: "string",
+          enum: ["any", "budget", "midscale", "upscale", "luxury", "resort", "apartment", "sea", "family", "pool", "shopping", "business", "boutique"],
+          description: "What kind of stay the customer wants.",
+        },
+        sort: { type: "string", enum: ["recommended", "cheapest", "top_rated", "price_drop"] },
+        limit: { type: "integer", minimum: 1, maximum: 8, description: "How many hotels to show (default 5)." },
+      },
+      required: ["city"],
+    },
+  },
+  {
     name: "start_checkout",
     description:
       "When the customer has chosen a fare and wants to book it, show them a button that opens trip27's secure checkout with that fare. The checkout collects traveller details, seats, bags and payment. This does not book anything.",
@@ -114,6 +140,8 @@ export async function runTool(name: string, input: Input, ctx: ToolContext): Pro
       return searchFlights(input, ctx);
     case "get_fare_details":
       return fareDetails(String(input.ref || ""), ctx);
+    case "search_hotels":
+      return searchHotels(input, ctx);
     case "start_checkout":
       return startCheckout(String(input.ref || ""), ctx);
     default:
@@ -129,6 +157,7 @@ export function toolStatus(name: string, input: Input): string {
     return `Searching flights ${route}${s.length === 2 && input.trip === "round" ? " and back" : ""}…`;
   }
   if (name === "find_airports") return `Looking up "${String(input.query || "").slice(0, 40)}"…`;
+  if (name === "search_hotels") return `Finding stays in ${String(input.city || "Jeddah").slice(0, 30)}…`;
   if (name === "get_fare_details") return "Checking the latest price and fare rules…";
   if (name === "start_checkout") return "Preparing checkout…";
   return "Working…";
@@ -326,4 +355,92 @@ async function startCheckout(ref: string, ctx: ToolContext): Promise<string> {
     "The customer enters traveller details" + (partner ? " and pays on the partner's secure page." : ", picks seats and bags, and pays by card on the checkout page."),
     "Nothing is booked until they pay there.",
   ].join(" ");
+}
+
+// ---- search_hotels (demo) ---------------------------------------------------
+
+const AREA_ALIASES: Record<string, string[]> = {
+  corniche: ["Corniche", "Al Hamra", "Al Shati"],
+  sea: ["Corniche", "Obhur", "Al Shati"],
+  beach: ["Obhur", "Corniche", "Al Shati"],
+  obhur: ["Obhur"],
+  tahlia: ["Tahlia"],
+  airport: ["Airport", "Al Fayha", "Madinah Road"],
+  "al balad": ["City Centre", "Al Naseem", "Malik Road"],
+  balad: ["City Centre", "Al Naseem", "Malik Road"],
+  centre: ["City Centre", "Tahlia", "Al Rawdah"],
+  center: ["City Centre", "Tahlia", "Al Rawdah"],
+  mall: ["Al Fayha", "Al Shati", "Tahlia"],
+};
+
+const nightsBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
+
+async function searchHotels(input: Input, ctx: ToolContext): Promise<string> {
+  const city = String(input.city || "").trim();
+  if (city && !/jedd?ah|jidd?ah|jed/i.test(city))
+    return `The hotel demo only has Jeddah. Tell the customer hotels in ${city.slice(0, 40)} aren't in this demo yet; flights are.`;
+
+  let checkin = String(input.checkin || SNAPSHOT.checkin).slice(0, 10);
+  let checkout = String(input.checkout || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(checkin) || checkin < todayYmd()) checkin = SNAPSHOT.checkin;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(checkout) || checkout <= checkin) {
+    const d = new Date(Date.parse(checkin) + 86_400_000);
+    checkout = d.toISOString().slice(0, 10);
+  }
+  const nights = Math.min(30, Math.max(1, nightsBetween(checkin, checkout)));
+  const adults = int(input.adults, 1, 8, SNAPSHOT.adults);
+  const snapshotDates = checkin === SNAPSHOT.checkin && checkout === SNAPSHOT.checkout && adults === SNAPSHOT.adults;
+
+  let list = [...HOTELS];
+  if (typeof input.max_price_aed === "number" && input.max_price_aed > 0) list = list.filter((h) => h.price <= (input.max_price_aed as number));
+  if (typeof input.min_score === "number") list = list.filter((h) => h.score >= (input.min_score as number));
+  const style = String(input.style || "any");
+  if (style !== "any") {
+    const styled = list.filter((h) => h.tags.includes(style) || (style === "resort" && h.type === "Resort") || (style === "apartment" && /Apartment/.test(h.type)));
+    if (styled.length) list = styled;
+  }
+  const area = String(input.area || "").trim().toLowerCase();
+  if (area) {
+    const wanted = AREA_ALIASES[area] || Object.entries(AREA_ALIASES).find(([k]) => area.includes(k))?.[1] || [area];
+    const inArea = list.filter((h) => wanted.some((w) => h.area.toLowerCase().includes(w.toLowerCase()) || h.address.toLowerCase().includes(w.toLowerCase())));
+    if (inArea.length) list = inArea;
+  }
+  const sort = String(input.sort || "recommended");
+  const value = (h: (typeof HOTELS)[number]) => h.score * 60 + Math.log10(h.reviews + 10) * 40 - h.price / 12;
+  list.sort((a, b) =>
+    sort === "cheapest" ? a.price - b.price
+    : sort === "top_rated" ? b.score - a.score || b.reviews - a.reviews
+    : sort === "price_drop" ? ((b.was ? 1 - b.price / b.was : 0) - (a.was ? 1 - a.price / a.was : 0))
+    : value(b) - value(a)
+  );
+  const matching = list.length;
+  const shown = list.slice(0, int(input.limit, 1, 8, 5));
+  const bookUrl = almosaferUrl({ checkin, checkout, adults });
+
+  const cards: HotelCard[] = shown.map((h) => ({
+    id: h.id,
+    name: h.name,
+    type: h.type,
+    area: h.area,
+    score: h.score,
+    reviews: h.reviews,
+    perNight: h.price,
+    ...(h.was ? { was: h.was } : {}),
+    nights,
+    total: h.price * nights,
+    currency: SNAPSHOT.currency,
+    bookUrl,
+  }));
+  ctx.emit({
+    type: "hotels",
+    cards,
+    info: { city: SNAPSHOT.city, checkin, checkout, adults, snapshotDates, source: SNAPSHOT.source, takenOn: SNAPSHOT.takenOn, total: matching, bookUrl },
+  });
+
+  return [
+    `DEMO: ${matching} of ${HOTELS.length} snapshot hotels match; showing ${shown.length} as cards. Prices are Almosafer.com's for ${SNAPSHOT.checkin} to ${SNAPSHOT.checkout}, ${SNAPSHOT.adults} adults, AED per night incl. VAT, read on ${SNAPSHOT.takenOn}.`,
+    snapshotDates ? "" : `The customer's stay is ${checkin} to ${checkout} (${nights} night${nights > 1 ? "s" : ""}), ${adults} adult${adults > 1 ? "s" : ""}: the snapshot prices are only a guide, and Almosafer shows the live price for those dates.`,
+    "Booking happens on Almosafer: each card's button opens Almosafer's results for these dates. trip27 doesn't sell these rooms.",
+    ...shown.map((h) => `- ${h.name} (${h.type}, ${h.area}) | guest rating ${h.score}/10 from ${h.reviews} reviews | AED ${h.price}/night${h.was ? ` (was ${h.was}, -${Math.round((1 - h.price / h.was) * 100)}%)` : ""} | ${h.tags.join(", ")}`),
+  ].filter(Boolean).join("\n");
 }

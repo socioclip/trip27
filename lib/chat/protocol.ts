@@ -33,10 +33,39 @@ export interface OfferCard {
   travellers: number;
 }
 
+/** One hotel shown as a card in the chat (demo: Almosafer snapshot, booked on Almosafer). */
+export interface HotelCard {
+  id: string;
+  name: string;
+  type: string;
+  area: string;
+  score: number;
+  reviews: number;
+  perNight: number; // AED incl. VAT
+  was?: number;
+  nights: number;
+  total: number; // perNight x nights (snapshot price, estimate for other dates)
+  currency: string;
+  bookUrl: string; // Almosafer results page for the customer's dates
+}
+
+export interface HotelSearchInfo {
+  city: string;
+  checkin: string;
+  checkout: string;
+  adults: number;
+  snapshotDates: boolean; // true when the dates match the snapshot exactly
+  source: string;
+  takenOn: string;
+  total: number;
+  bookUrl: string;
+}
+
 export type ChatEvent =
   | { type: "text"; delta: string }
   | { type: "status"; text: string }
   | { type: "offers"; cards: OfferCard[]; refs: Record<string, ChatRef>; total: number; searchUrl: string; mode: string }
+  | { type: "hotels"; cards: HotelCard[]; info: HotelSearchInfo }
   | { type: "refs"; refs: Record<string, ChatRef> }
   | { type: "checkout"; ref: string; url: string; offer: Offer; partner: boolean }
   | { type: "done"; messages: ChatMessage[] }

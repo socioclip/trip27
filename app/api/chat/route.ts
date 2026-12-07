@@ -7,7 +7,7 @@ import { providerMode } from "@/lib/providers";
 import { ProviderError } from "@/lib/types";
 import { systemPrompt } from "@/lib/chat/prompt";
 import { runTool, TOOLS, toolStatus, type ToolContext } from "@/lib/chat/tools";
-import { callModel, chatProvider, type ChatProvider } from "@/lib/chat/llm";
+import { callWithFallback, chatProviders, type ChatProvider } from "@/lib/chat/llm";
 import { MAX_USER_MESSAGE, type ChatEvent, type ChatRef, type ChatRequest } from "@/lib/chat/protocol";
 
 // Chat assistant: Gemini or Claude (CHAT_PROVIDER) with trip27's own search tools. Stateless; the browser
@@ -26,8 +26,8 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const provider: ChatProvider | null = chatProvider();
-  if (!(await getFlags()).chat || !provider) return NextResponse.json({ error: "The chat assistant is switched off." }, { status: 503 });
+  let order: ChatProvider[] = chatProviders();
+  if (!(await getFlags()).chat || !order.length) return NextResponse.json({ error: "The chat assistant is switched off." }, { status: 503 });
   if (!sameOrigin(req)) return NextResponse.json({ error: "Invalid request origin." }, { status: 403 });
 
   const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || "local";
@@ -55,10 +55,12 @@ export async function POST(req: Request) {
       const enc = new TextEncoder();
       const emit = (e: ChatEvent) => controller.enqueue(enc.encode(JSON.stringify(e) + "\n"));
       const ctx: ToolContext = { refs, emit, searches: 0 };
+      // Something right away, so the connection opens and the customer sees progress.
+      emit({ type: "status", text: "Thinking…" });
       try {
         for (let round = 0; round < MAX_ROUNDS; round++) {
           const last = round === MAX_ROUNDS - 1;
-          const turn = await callModel(provider, {
+          const { turn, provider } = await callWithFallback(order, {
             system: systemPrompt(mode),
             tools: TOOLS,
             messages: [...messages, ...added],
@@ -66,6 +68,8 @@ export async function POST(req: Request) {
             onText: (delta) => emit({ type: "text", delta }),
             signal: req.signal,
           });
+          // Later rounds of this message start with the model that just answered.
+          order = [provider, ...order.filter((p) => p !== provider)];
           if (turn.content.length) added.push({ role: "assistant", content: turn.content });
           if (!turn.wantsTools) break;
 
@@ -87,12 +91,18 @@ export async function POST(req: Request) {
           added.push({ role: "user", content: results });
         }
         emit({ type: "refs", refs: ctx.refs });
-        emit({ type: "done", messages: added });
+        // K2's reasoning (rc) is only replayed within this message; keep it out of the browser's history.
+        const lean = added.map((m) =>
+          typeof m.content === "string"
+            ? m
+            : { ...m, content: m.content.map((b) => (b.type === "tool_use" && "rc" in b ? (({ rc: _rc, ...rest }) => rest)(b as typeof b & { rc?: string }) : b)) }
+        ) as MessageParam[];
+        emit({ type: "done", messages: lean });
       } catch (e) {
         if (!req.signal.aborted) {
           console.error("[chat] failed", e);
           const status = (e as { status?: number })?.status;
-          if (status === 401 || status === 403) console.error(`[chat] the ${provider} API key was rejected (${status}). Check it in Vercel.`);
+          if (status === 401 || status === 403) console.error(`[chat] a chat model API key was rejected (${status}). Check K2_API_KEY / GROQ_API_KEY / GEMINI_API_KEY in Vercel.`);
           emit({
             type: "error",
             message: status === 429 || status === 503 || status === 529 ? "The assistant is busy right now. Please try again in a minute." : "Sorry, something went wrong. Please try again.",

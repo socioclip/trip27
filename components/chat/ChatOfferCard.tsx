@@ -6,16 +6,39 @@ import SliceSummary from "../flight/SliceSummary";
 
 // Compact itinerary card inside the chat. Every fare option books through the
 // normal checkout, exactly as from the results page.
-export default function ChatOfferCard({ card, onBook, busy }: { card: OfferCard; onBook: (ref: string) => void; busy: string | null }) {
+export default function ChatOfferCard({
+  card,
+  onBook,
+  busy,
+  pinned,
+  onPin,
+  wide,
+}: {
+  card: OfferCard;
+  onBook: (ref: string) => void;
+  busy: string | null;
+  pinned?: boolean;
+  onPin?: () => void;
+  wide?: boolean;
+}) {
   const o = card.offer;
   const carriers = [...new Map(o.slices.flatMap((s) => s.segments.map((g) => [g.carrier.code, g.carrier]))).values()];
   const round = o.slices.length === 2 && o.slices[0].origin.code === o.slices[1].destination.code;
   return (
-    <article className="rounded-xl border border-line bg-white p-3">
+    <article className={`rounded-2xl border border-line bg-white p-3.5 shadow-[0_6px_24px_-12px_rgba(36,18,96,0.25)] ${wide ? "w-[320px] shrink-0 snap-start" : ""}`}>
       <div className="flex items-center gap-2">
         <AirlineLogo carrier={o.owner} size={26} />
         <p className="text-[13px] font-semibold truncate flex-1">{carriers.map((c) => c.name).join(" · ")}</p>
         {o.id.startsWith("jnko_") && <span className="text-[10px] font-bold uppercase tracking-wide text-muted">Partner</span>}
+        {onPin && (
+          <button
+            type="button"
+            onClick={onPin}
+            className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold border transition ${pinned ? "bg-brand-50 border-brand-300 text-brand-700" : "border-line hover:border-brand-300 hover:bg-brand-50"}`}
+          >
+            {pinned ? "✓ In trip" : "+ Add to trip"}
+          </button>
+        )}
       </div>
       <div className="mt-2.5 space-y-2.5">
         {o.slices.map((s, i) => (
