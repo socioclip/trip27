@@ -1,0 +1,19 @@
+# trip27.me
+# Search results, checkout and account pages run live supplier searches or hold
+# private data, so crawlers are kept out of them. Marketing pages stay open.
+
+# Meta's AI crawler was looping through /flights date variations
+User-agent: meta-externalagent
+Disallow: /
+
+User-agent: *
+Disallow: /flights
+Disallow: /api/
+Disallow: /admin
+Disallow: /account
+Disallow: /booking
+Disallow: /payment
+Disallow: /payments
+Disallow: /manage
+Disallow: /login
+Allow: /
