@@ -110,6 +110,10 @@ export interface Offer {
   supplier?: string;
   /** false = shown for price comparison only; can't go to checkout. */
   bookable?: boolean;
+  /** Where a non-bookable fare can be booked instead (e.g. a Wego link). Opens in a new tab. */
+  bookingUrl?: string;
+  /** Button text for bookingUrl, e.g. "Book on Wego". */
+  bookingLabel?: string;
 }
 
 export interface ItineraryGroup {

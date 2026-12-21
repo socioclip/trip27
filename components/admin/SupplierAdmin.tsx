@@ -4,7 +4,7 @@ import { api } from "@/lib/api";
 import type { AdminState, JinkoChoice } from "@/lib/suppliers";
 
 type Row = {
-  id: "duffel" | "sandbox" | "prod" | "apeiro";
+  id: "duffel" | "sandbox" | "prod" | "apeiro" | "wego";
   name: string;
   env: "Test" | "Live" | "—";
   envVar: string;
@@ -43,6 +43,7 @@ export default function SupplierAdmin({ initial, email }: { initial: AdminState;
   const [duffel, setDuffel] = useState(initial.flags.duffel);
   const [jinko, setJinko] = useState<JinkoChoice>(initial.flags.jinko);
   const [apeiro, setApeiro] = useState(initial.flags.apeiro !== false);
+  const [wego, setWego] = useState(initial.flags.wego === true);
   const [chat, setChat] = useState(initial.flags.chat !== false);
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -51,7 +52,7 @@ export default function SupplierAdmin({ initial, email }: { initial: AdminState;
 
   const c = state.credentials;
   const writable = state.edgeConfig.writable;
-  const dirty = duffel !== state.flags.duffel || jinko !== state.flags.jinko || apeiro !== (state.flags.apeiro !== false) || chat !== (state.flags.chat !== false);
+  const dirty = duffel !== state.flags.duffel || jinko !== state.flags.jinko || apeiro !== (state.flags.apeiro !== false) || wego !== (state.flags.wego === true) || chat !== (state.flags.chat !== false);
 
   const rows: Row[] = useMemo(
     () => [
@@ -91,8 +92,17 @@ export default function SupplierAdmin({ initial, email }: { initial: AdminState;
         on: apeiro,
         note: "Live fares from apeirotrip.com (Amadeus Online Suite), shown for price comparison only. Not bookable on trip27. Set the token in the box below.",
       },
+      {
+        id: "wego",
+        name: "Wego",
+        env: "Live",
+        envVar: "— (public MCP, no key)",
+        hasKey: c.wego,
+        on: wego,
+        note: "Live fares from Wego's public MCP. If Jinko or Duffel also has the same flights, only the bookable fare shows. Otherwise the card shows “Book on Wego”, which opens Wego in a new tab. Check Wego's terms before relying on this.",
+      },
     ],
-    [c, duffel, jinko, apeiro]
+    [c, duffel, jinko, apeiro, wego]
   );
 
   const toggle = (r: Row, v: boolean) => {
@@ -100,6 +110,7 @@ export default function SupplierAdmin({ initial, email }: { initial: AdminState;
     setError(null);
     if (r.id === "duffel") return setDuffel(v);
     if (r.id === "apeiro") return setApeiro(v);
+    if (r.id === "wego") return setWego(v);
     // Only one Jinko environment at a time.
     setJinko(v ? r.id : "off");
   };
@@ -113,7 +124,7 @@ export default function SupplierAdmin({ initial, email }: { initial: AdminState;
       const r = await fetch(api("/api/admin/suppliers"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ duffel, jinko, apeiro, chat, confirmLive }),
+        body: JSON.stringify({ duffel, jinko, apeiro, wego, chat, confirmLive }),
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "Couldn't save.");
@@ -121,6 +132,7 @@ export default function SupplierAdmin({ initial, email }: { initial: AdminState;
       setDuffel(j.flags.duffel);
       setJinko(j.flags.jinko);
       setApeiro(j.flags.apeiro !== false);
+      setWego(j.flags.wego === true);
       setChat(j.flags.chat !== false);
       setSaved(true);
     } catch (e) {
@@ -131,7 +143,7 @@ export default function SupplierAdmin({ initial, email }: { initial: AdminState;
   };
 
   const running = state.running;
-  const liveNow = [running.duffel && `Duffel (${c.duffelMode === "live" ? "live" : "test"})`, running.jinko === "sandbox" && "Jinko Sandbox", running.jinko === "prod" && "Jinko Production", running.apeiro && "Apeirotrip (compare only)"].filter(Boolean);
+  const liveNow = [running.duffel && `Duffel (${c.duffelMode === "live" ? "live" : "test"})`, running.jinko === "sandbox" && "Jinko Sandbox", running.jinko === "prod" && "Jinko Production", running.apeiro && "Apeirotrip (compare only)", running.wego && "Wego (book on Wego)"].filter(Boolean);
   const chatRunning = running.chat === true;
   const anyLiveSelected = jinko === "prod" || (duffel && c.duffelMode === "live");
 

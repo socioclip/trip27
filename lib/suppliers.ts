@@ -22,6 +22,12 @@ export interface SupplierFlags {
   jinko: JinkoChoice;
   /** Apeirotrip fares, compare only (needs APEIRO_TOKEN). Missing in older saved flags = on. */
   apeiro?: boolean;
+  /**
+   * Wego fares through Wego's public MCP server (no key needed). Off unless switched on.
+   * A Wego fare for flights Jinko/Duffel also return is dropped (the bookable one shows);
+   * otherwise it shows with a "Book on Wego" link.
+   */
+  wego?: boolean;
   /** The chat assistant on the site (needs ANTHROPIC_API_KEY). Missing in older saved flags = on. */
   chat?: boolean;
   updatedAt?: string;
@@ -68,6 +74,8 @@ export function credentials() {
     jinkoProd: !!jinkoKey("prod"),
     // "Has a token" means env OR a token pasted on the admin page.
     apeiro: !!apeiroEnvToken() || !!apeiroTokenCache.value,
+    // Wego's public MCP needs no credentials. WEGO_DISABLED=true hard-disables it.
+    wego: env("WEGO_DISABLED") !== "true",
     // The chat runs on Gemini or Claude (see lib/chat/llm.ts).
     chat: !!(env("GEMINI_API_KEY") || env("GOOGLE_API_KEY") || env("ANTHROPIC_API_KEY")),
   };
@@ -83,7 +91,7 @@ export function liveBookingsSwitch() {
 /** What the site does when Global Config has no value: use what's configured, never Jinko production. */
 export function defaultFlags(): SupplierFlags {
   const c = credentials();
-  return { duffel: c.duffel, jinko: c.jinkoSandbox ? "sandbox" : "off", apeiro: c.apeiro, chat: c.chat };
+  return { duffel: c.duffel, jinko: c.jinkoSandbox ? "sandbox" : "off", apeiro: c.apeiro, wego: false, chat: c.chat };
 }
 
 function clean(v: unknown): SupplierFlags | null {
@@ -94,6 +102,7 @@ function clean(v: unknown): SupplierFlags | null {
     duffel: o.duffel === true,
     jinko,
     apeiro: typeof o.apeiro === "boolean" ? o.apeiro : undefined,
+    wego: typeof o.wego === "boolean" ? o.wego : undefined,
     chat: typeof o.chat === "boolean" ? o.chat : undefined,
     updatedAt: typeof o.updatedAt === "string" ? o.updatedAt : undefined,
     updatedBy: typeof o.updatedBy === "string" ? o.updatedBy : undefined,
@@ -104,7 +113,7 @@ function clean(v: unknown): SupplierFlags | null {
 export function effective(f: SupplierFlags): SupplierFlags {
   const c = credentials();
   const jinkoOk = f.jinko === "sandbox" ? c.jinkoSandbox : f.jinko === "prod" ? c.jinkoProd : true;
-  return { ...f, duffel: f.duffel && c.duffel, jinko: jinkoOk ? f.jinko : "off", apeiro: (f.apeiro ?? true) && c.apeiro, chat: (f.chat ?? true) && c.chat };
+  return { ...f, duffel: f.duffel && c.duffel, jinko: jinkoOk ? f.jinko : "off", apeiro: (f.apeiro ?? true) && c.apeiro, wego: f.wego === true && c.wego, chat: (f.chat ?? true) && c.chat };
 }
 
 /** Vercel now adds GLOBAL_CONFIG when a store is connected; older projects have EDGE_CONFIG. */
@@ -193,7 +202,7 @@ async function writeGlobalConfig(key: string, value: unknown): Promise<void> {
 
 /** Writes the flags to Global Config through the Vercel API. */
 export async function saveFlags(next: SupplierFlags, by: string): Promise<SupplierFlags> {
-  const value: SupplierFlags = { duffel: !!next.duffel, jinko: next.jinko, apeiro: next.apeiro !== false, chat: next.chat !== false, updatedAt: new Date().toISOString(), updatedBy: by };
+  const value: SupplierFlags = { duffel: !!next.duffel, jinko: next.jinko, apeiro: next.apeiro !== false, wego: next.wego === true, chat: next.chat !== false, updatedAt: new Date().toISOString(), updatedBy: by };
   await writeGlobalConfig(KEY, value);
   g.__t27Flags = { at: Date.now(), value };
   return value;

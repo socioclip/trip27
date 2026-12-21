@@ -3,6 +3,7 @@ import { demoProvider } from "./demo";
 import { duffelProvider } from "./duffel";
 import { isJinkoId, jinkoModeForId, jinkoProvider } from "./jinko";
 import { apeiroProvider, isApeiroId } from "./apeiro";
+import { isWegoId, wegoProvider } from "./wego";
 import type { FlightProvider } from "./types";
 import type { Offer, Order, SearchParams } from "../types";
 import { credentials, duffelToken, getFlags, liveBookingsSwitch, type SupplierFlags } from "../suppliers";
@@ -29,6 +30,7 @@ const demoOnly = () => {
 export function getProvider(offerOrOrderId?: string): FlightProvider {
   if (offerOrOrderId && isJinkoId(offerOrOrderId)) return jinkoProvider;
   if (offerOrOrderId && isApeiroId(offerOrOrderId)) return apeiroProvider;
+  if (offerOrOrderId && isWegoId(offerOrOrderId)) return wegoProvider;
   // Demo IDs are always served by the demo provider, so links keep working
   // even after a Duffel token is added.
   if (offerOrOrderId && (offerOrOrderId.startsWith("demo_") || offerOrOrderId.startsWith("ord_demo_"))) return demoProvider;
@@ -42,6 +44,7 @@ function searchProviders(flags: SupplierFlags): FlightProvider[] {
   if (flags.duffel) list.push(duffelProvider);
   if (flags.jinko !== "off") list.push(jinkoProvider);
   if (flags.apeiro) list.push(apeiroProvider);
+  if (flags.wego) list.push(wegoProvider);
   return list;
 }
 
@@ -67,7 +70,24 @@ export async function searchAll(params: SearchParams): Promise<Offer[]> {
     }
   });
   if (firstError && results.every((r) => r.status === "rejected")) throw firstError;
-  return offers;
+  return dedupeAgainstBookable(offers);
+}
+
+/** Same flights = same carrier, flight number and departure day on every segment. */
+function flightSignature(o: Offer) {
+  return o.slices
+    .map((s) => s.segments.map((g) => `${g.carrier.code}${g.flightNumber.replace(/^[A-Z0-9]{2}\s*/i, "").replace(/^0+(?=\d)/, "")}@${g.departingAt.slice(0, 10)}`).join(","))
+    .join("|");
+}
+
+/**
+ * Wego fares are for flights trip27 can't book. When a bookable supplier
+ * (Jinko, Duffel) returned the same flights, drop the Wego fare so the
+ * bookable one shows; otherwise keep it with its "Book on Wego" link.
+ */
+export function dedupeAgainstBookable(offers: Offer[]): Offer[] {
+  const bookable = new Set(offers.filter((o) => o.bookable !== false).map(flightSignature));
+  return offers.filter((o) => !(isWegoId(o.id) && bookable.has(flightSignature(o))));
 }
 
 function duffelMode() {
@@ -79,7 +99,7 @@ function duffelMode() {
 export async function providerMode() {
   if (demoOnly()) return "demo" as const;
   const f = await getFlags();
-  const modes = [f.duffel ? duffelMode() : null, f.jinko === "sandbox" ? "test" : f.jinko === "prod" ? "live" : null, f.apeiro ? "live" : null].filter(Boolean);
+  const modes = [f.duffel ? duffelMode() : null, f.jinko === "sandbox" ? "test" : f.jinko === "prod" ? "live" : null, f.apeiro ? "live" : null, f.wego ? "live" : null].filter(Boolean);
   if (!modes.length) return "live" as const;
   return modes.includes("test") ? ("test" as const) : ("live" as const);
 }

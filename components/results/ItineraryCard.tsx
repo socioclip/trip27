@@ -25,6 +25,7 @@ export default function ItineraryCard({
   const carriers = [...new Map(group.slices.flatMap((s) => s.segments.map((g) => [g.carrier.code, g.carrier]))).values()];
   const c = group.cheapest;
   const compareOnly = c.bookable === false;
+  const bookElsewhere = compareOnly && !!c.bookingUrl;
 
   return (
     <article className={`card overflow-hidden transition ${open ? "ring-2 ring-brand-200" : "hover:shadow-md"}`}>
@@ -35,7 +36,7 @@ export default function ItineraryCard({
             <AirlineLogo carrier={group.owner} size={30} />
             <p className="text-sm font-semibold truncate">{carriers.map((x) => x.name).join(" · ")}</p>
             {c.supplier && (
-              <span className="ml-auto shrink-0 text-[11px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full bg-amber-100 text-amber-800" title="Price from this supplier, for comparison">
+              <span className="ml-auto shrink-0 text-[11px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full bg-amber-100 text-amber-800" title={bookElsewhere ? `Booked on ${c.supplier}'s site` : "Price from this supplier, for comparison"}>
                 via {c.supplier}
               </span>
             )}
@@ -62,7 +63,14 @@ export default function ItineraryCard({
             <p className="text-2xl font-extrabold text-brand-800 leading-tight">{formatMoney(c.total)}</p>
             <p className="text-[11px] text-muted">{travellers > 1 ? `Total for ${travellers} travellers` : "Per traveller"} · incl. taxes</p>
           </div>
-          {compareOnly ? (
+          {bookElsewhere ? (
+            <div className="flex flex-col items-end gap-1">
+              <a href={c.bookingUrl} target="_blank" rel="noopener noreferrer sponsored" className="btn-primary !px-6 whitespace-nowrap">
+                {c.bookingLabel || `Book on ${c.supplier}`} <span aria-hidden>↗</span>
+              </a>
+              <p className="text-[11px] text-muted md:text-right max-w-[11rem]">Opens {c.supplier} in a new tab. Price may change there.</p>
+            </div>
+          ) : compareOnly ? (
             <p className="text-xs font-semibold text-muted md:text-right max-w-[11rem]">Price comparison only — not bookable on trip27</p>
           ) : (
           <button
