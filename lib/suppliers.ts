@@ -39,9 +39,9 @@ export interface SupplierFlags {
 // it reads production's switches (read-only).
 const PROD_KEY = "suppliers";
 const isPreview = () => env("VERCEL_ENV") === "preview";
+const env = (k: string) => (process.env[k] || "").trim();
 const KEY = isPreview() ? "suppliers_preview" : PROD_KEY;
 const TOKEN_KEY = "apeiroToken";
-const env = (k: string) => (process.env[k] || "").trim();
 
 // ---- credentials ------------------------------------------------------------
 
