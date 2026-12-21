@@ -132,35 +132,28 @@ async function toolSchema(name: string): Promise<Record<string, J>> {
   return g.__t27WegoTools.tools[name]?.properties || {};
 }
 
-/** First schema property whose name matches, else the fallback name. */
-function pick(props: Record<string, J>, patterns: RegExp[], fallback: string) {
-  const names = Object.keys(props);
-  for (const re of patterns) {
-    const hit = names.find((n) => re.test(n));
-    if (hit) return hit;
-  }
-  return fallback;
-}
-
 const CABIN: Record<string, string> = { economy: "economy", premium_economy: "premium_economy", business: "business", first: "first" };
 
-/** Maps a trip27 search onto flights_search's own argument names. */
+/**
+ * flights_search arguments. Wego's schema (tools/list, Dec 2026):
+ *   { newSearch: { from, to, fromDate, toDate?, adultsCount, childrenCount, infantsCount, cabinClass },
+ *     searchId?, currencyCode? }
+ * toDate must be omitted (not null/empty) for one-way trips.
+ */
 function searchArgs(props: Record<string, J>, p: SearchParams) {
   const [out, back] = p.slices;
-  const args: J = {};
-  args[pick(props, [/^origin/i, /^from/i, /depart\w*(code|airport|city)/i], "origin")] = out.origin;
-  args[pick(props, [/^destination/i, /^to$/i, /^to_/i, /arriv\w*(code|airport|city)/i], "destination")] = out.destination;
-  args[pick(props, [/^depart\w*date/i, /^outbound\w*date/i, /^date$/i, /^start\w*date/i], "departure_date")] = out.date;
-  if (back) args[pick(props, [/^return\w*date/i, /^inbound\w*date/i, /^end\w*date/i], "return_date")] = back.date;
-  args[pick(props, [/^adult/i], "adults")] = p.adults;
-  if (p.children) args[pick(props, [/^child/i], "children")] = p.children;
-  if (p.infants) args[pick(props, [/^infant/i], "infants")] = p.infants;
-  const cabinKey = pick(props, [/cabin/i, /class/i], "");
-  if (cabinKey) args[cabinKey] = CABIN[p.cabin] || "economy";
-  const curKey = pick(props, [/currency/i], "");
-  if (curKey) args[curKey] = "AED";
-  // Only send keys the tool accepts (when it publishes a schema).
-  if (Object.keys(props).length) for (const k of Object.keys(args)) if (!(k in props)) delete args[k];
+  const newSearch: J = {
+    from: out.origin,
+    to: out.destination,
+    fromDate: out.date,
+    adultsCount: p.adults,
+    childrenCount: p.children,
+    infantsCount: p.infants,
+    cabinClass: CABIN[p.cabin] || "economy",
+  };
+  if (back) newSearch.toDate = back.date;
+  const args: J = { newSearch };
+  if (!Object.keys(props).length || "currencyCode" in props) args.currencyCode = "AED";
   return args;
 }
 
@@ -375,12 +368,12 @@ async function runWegoSearch(p: SearchParams): Promise<Offer[]> {
   let offers = toOffers(data, p);
 
   // The search starts and fills in over a few seconds: poll with its ID until it settles.
-  const idKey = pick(props, [/^search_?id$/i, /^id$/i], "search_id");
+  const idKey = "searchId";
   for (let i = 0; i < MAX_POLLS && Date.now() - started < DEADLINE_MS; i++) {
     const st = searchState(data);
     if (st.done || !st.id) break;
     await new Promise((r) => setTimeout(r, POLL_MS));
-    data = await callTool("flights_search", { ...args, [idKey]: st.id });
+    data = await callTool("flights_search", { [idKey]: st.id, ...(args.currencyCode ? { currencyCode: args.currencyCode } : {}) });
     const next = toOffers(data, p);
     if (next.length >= offers.length) offers = next;
   }
