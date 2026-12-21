@@ -34,7 +34,12 @@ export interface SupplierFlags {
   updatedBy?: string;
 }
 
-const KEY = "suppliers";
+// Preview deployments share the Global Config store with production, so they
+// keep their own switches under a separate key. Until a preview saves its own,
+// it reads production's switches (read-only).
+const PROD_KEY = "suppliers";
+const isPreview = () => env("VERCEL_ENV") === "preview";
+const KEY = isPreview() ? "suppliers_preview" : PROD_KEY;
 const TOKEN_KEY = "apeiroToken";
 const env = (k: string) => (process.env[k] || "").trim();
 
@@ -143,7 +148,9 @@ async function readStored(fresh = false): Promise<SupplierFlags | null> {
   if (!fresh && g.__t27Flags && Date.now() - g.__t27Flags.at < TTL_MS) return g.__t27Flags.value;
   try {
     const client = createClient(connectionString());
-    const value = clean(await client.get(KEY, fresh ? { consistentRead: true } : undefined));
+    const opts = fresh ? { consistentRead: true } : undefined;
+    let value = clean(await client.get(KEY, opts));
+    if (!value && KEY !== PROD_KEY) value = clean(await client.get(PROD_KEY, opts));
     g.__t27Flags = { at: Date.now(), value };
     return value;
   } catch (e) {

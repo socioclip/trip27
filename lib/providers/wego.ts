@@ -111,7 +111,8 @@ async function callTool(name: string, args: J): Promise<J> {
   const result = await rpc("tools/call", { name, arguments: args });
   if (result?.isError) {
     const msg = (result.content || []).map((c: J) => c?.text).join(" ").slice(0, 300);
-    console.error("[wego] tool error", name, msg);
+    const schema = g.__t27WegoTools?.tools[name];
+    console.error("[wego] tool error", name, msg, "| args:", JSON.stringify(args), "| schema:", JSON.stringify(schema || {}).slice(0, 1500));
     throw new ProviderError("Wego couldn't run this search.", 502);
   }
   return payload(result);
@@ -351,7 +352,17 @@ function toOffers(data: J, p: SearchParams): Offer[] {
 
 // ---- search --------------------------------------------------------------------
 
+/** Wego is an extra source: if it fails, the search carries on with the other suppliers. */
 async function search(p: SearchParams): Promise<Offer[]> {
+  try {
+    return await runWegoSearch(p);
+  } catch (e) {
+    console.error("[wego] search skipped:", (e as Error).message);
+    return [];
+  }
+}
+
+async function runWegoSearch(p: SearchParams): Promise<Offer[]> {
   if (!(await getFlags()).wego) return [];
   // Wego's flight search covers one-way and return trips.
   const [a, b] = p.slices;
