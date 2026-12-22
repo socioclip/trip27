@@ -127,7 +127,7 @@ async function toolSchema(name: string): Promise<Record<string, J>> {
     const r = await rpc("tools/list", {});
     const tools: Record<string, J> = {};
     for (const t of r?.tools || []) tools[t.name] = t.inputSchema || {};
-    console.info("[wego] flights_search schema:", JSON.stringify(tools.flights_search || {}).slice(1400, 7000));
+    console.info("[wego] flights_search schema:", JSON.stringify(tools.flights_search || {}).slice(7000, 14000));
     g.__t27WegoTools = { at: Date.now(), tools };
   }
   return g.__t27WegoTools.tools[name]?.properties || {};
@@ -503,9 +503,30 @@ async function runWegoSearch(p: SearchParams): Promise<Offer[]> {
     if (next.length >= offers.length) offers = next;
   }
 
+  // Each Wego reply holds only its top ~20 trips, so pricier carriers (e.g. Emirates
+  // when IndiGo is cheaper) can be missing. Ask the same search again filtered by
+  // number of stops, and merge: non-stop and 1-stop each get their own top 20.
+  const sid = searchState(data).id;
+  if (sid && Date.now() - started < DEADLINE_MS + 5000) {
+    const buckets = await Promise.allSettled(
+      [[0], [1]].map((stops) => callTool("flights_search", { searchId: sid, filters: { stops }, ...(args.currencyCode ? { currencyCode: args.currencyCode } : {}) })),
+    );
+    const seen = new Set(offers.map((o) => o.itineraryKey + o.total.amount));
+    for (const b of buckets) {
+      if (b.status !== "fulfilled") continue;
+      for (const o of toOffers(b.value, p)) {
+        const k = o.itineraryKey + o.total.amount;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        offers.push({ ...o, id: `${WEGO_OFFER_PREFIX}${offers.length}_${o.id.slice(WEGO_OFFER_PREFIX.length)}` });
+      }
+    }
+    offers.sort((a, b) => a.total.amount - b.total.amount);
+  }
+
   const trips = Array.isArray(data?.trips) ? data.trips : [];
   if (!offers.length) console.warn("[wego] no fares parsed; status:", data?.status, "trips:", trips.length, "sample:", JSON.stringify(trips[0] ?? data).slice(0, 2500), "args:", JSON.stringify(args));
-  else console.info("[wego] fares:", offers.length, "from trips:", trips.length, "status:", data?.status);
+  else console.info("[wego] fares:", offers.length, "carriers:", [...new Set(offers.map((o) => o.owner.code))].join(","), "status:", data?.status);
   return offers;
 }
 
