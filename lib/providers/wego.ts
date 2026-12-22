@@ -303,7 +303,128 @@ function passengers(p: SearchParams): OfferPassenger[] {
   ];
 }
 
-function toOffers(data: J, p: SearchParams): Offer[] {
+// ---- Wego's own trip format (flights_search, Dec 2026) ------------------------
+// { trips: [{ tripId: "<searchId>:6E1472~6~1020~1555=6E1471~12~1815~2115",
+//             pricePerPerson: 1079, currencySymbol: "AED",
+//             legs: [{ departureAirportCode, departureTime: "10:20", arrivalAirportCode, arrivalTime,
+//                      durationMinutes, stopsCount, stopoverAirports: [], airlineName, airlineCode, dayOffset }],
+//             handoffUrl, labels }], status: "complete" | "incomplete" | "created", pollAgainInSeconds }
+// tripId carries the flight numbers: one "=" part per leg, flight numbers before the first "~".
+
+function addDays(date: string, days: number) {
+  const d = new Date(date + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + (days || 0));
+  return d.toISOString().slice(0, 10);
+}
+
+const hhmm = (t: J) => (/^\d{1,2}:\d{2}$/.test(String(t || "")) ? String(t).padStart(5, "0") : "00:00");
+
+function wegoLegFlightNumbers(tripId: string, legIdx: number, airline: string): string[] {
+  const body = tripId.includes(":") ? tripId.slice(tripId.indexOf(":") + 1) : tripId;
+  const part = body.split("=")[legIdx] || "";
+  const head = part.split("~")[0] || "";
+  return head
+    .split(/[-+,|_]/)
+    .map((x) => x.trim().toUpperCase())
+    .filter(Boolean)
+    .map((x) => {
+      const m = /^([A-Z0-9]{2})(\d{1,4})$/.exec(x);
+      return m ? `${m[1]} ${m[2].replace(/^0+(?=\d)/, "")}` : `${airline} ${x.replace(/^[A-Z0-9]{2}/, "").replace(/^0+(?=\d)/, "")}`;
+    });
+}
+
+function wegoTripToOffer(t: J, i: number, p: SearchParams): Offer | null {
+  const legs: J[] = Array.isArray(t?.legs) ? t.legs : [];
+  if (legs.length !== p.slices.length) return null;
+  const per = num(t.pricePerPerson);
+  if (!(per > 0)) return null;
+  const currency = String(t.currencyCode || t.currencySymbol || "AED").toUpperCase().slice(0, 3);
+  const tripId = String(t.tripId || "");
+
+  const slices: Slice[] = legs.map((leg, li) => {
+    const date = p.slices[li].date;
+    const dep = `${date}T${hhmm(leg.departureTime)}:00`;
+    const arr = `${addDays(date, num(leg.dayOffset) || 0)}T${hhmm(leg.arrivalTime)}:00`;
+    const mk = carrier(leg.airlineCode, leg.airlineName);
+    const stops = Math.max(0, num(leg.stopsCount) || 0);
+    const via: string[] = (Array.isArray(leg.stopoverAirports) ? leg.stopoverAirports : [])
+      .map((a: J) => String(typeof a === "string" ? a : a?.code || a?.airportCode || "").toUpperCase())
+      .filter((c: string) => c.length === 3);
+    const chain = [String(leg.departureAirportCode).toUpperCase(), ...via, String(leg.arrivalAirportCode).toUpperCase()];
+    const numbers = wegoLegFlightNumbers(tripId, li, mk.code);
+    const duration = num(leg.durationMinutes) > 0 ? num(leg.durationMinutes) : minutesBetween(dep, arr);
+    // Wego gives one row per leg; split it into segments only as far as the stopovers allow.
+    const hops = chain.length - 1;
+    const segments: Segment[] = Array.from({ length: hops }, (_, k) => ({
+      id: `seg_${li}_${k}`,
+      origin: endpoint(chain[k]),
+      destination: endpoint(chain[k + 1]),
+      departingAt: k === 0 ? dep : dep,
+      arrivingAt: k === hops - 1 ? arr : dep,
+      durationMin: hops === 1 ? duration : 0,
+      carrier: mk,
+      operatingCarrier: null,
+      flightNumber: numbers[k] || numbers[0] || mk.code,
+      aircraft: "",
+      cabin: p.cabin === "premium_economy" ? "Premium Economy" : p.cabin[0].toUpperCase() + p.cabin.slice(1),
+      checkedBags: 0,
+      carryOnBags: 1,
+    }));
+    return {
+      id: `sli_${li}`,
+      origin: endpoint(chain[0]),
+      destination: endpoint(chain[chain.length - 1]),
+      departingAt: dep,
+      arrivingAt: arr,
+      durationMin: duration,
+      stops,
+      segments,
+      fareBrand: null,
+    };
+  });
+
+  const payingPax = p.adults + p.children;
+  const total = toDisplay(round2(per * payingPax), currency);
+  const owner = slices[0].segments[0].carrier;
+  const key = slices.map((s) => s.segments.map((g) => g.flightNumber + g.departingAt).join(",")).join("|");
+  const link = typeof t.handoffUrl === "string" && /^https:\/\//.test(t.handoffUrl) ? t.handoffUrl : fallbackLink(p);
+  return {
+    id: `${WEGO_OFFER_PREFIX}${i}_${key.replace(/[^\w]/g, "").slice(0, 60)}`,
+    total,
+    base: null,
+    tax: null,
+    serviceFee: { amount: 0, currency: total.currency },
+    supplierAmount: round2(per * payingPax).toFixed(2),
+    supplierCurrency: currency,
+    owner,
+    slices,
+    passengers: passengers(p),
+    conditions: { refundable: null, refundPenalty: null, changeable: null, changePenalty: null },
+    expiresAt: null,
+    requiresDocuments: true,
+    fareBrand: slices[0].segments[0].cabin,
+    itineraryKey: "wego:" + key,
+    checkedBags: 0,
+    carryOnBags: 1,
+    supplier: "Wego",
+    bookable: false,
+    bookingUrl: link,
+    bookingLabel: "Book on Wego",
+  };
+}
+
+export function toOffers(data: J, p: SearchParams): Offer[] {
+  if (Array.isArray(data?.trips)) {
+    const seen = new Set<string>();
+    const out: Offer[] = [];
+    data.trips.forEach((t: J, i: number) => {
+      const o = wegoTripToOffer(t, i, p);
+      if (!o || seen.has(o.itineraryKey + o.total.amount)) return;
+      seen.add(o.itineraryKey + o.total.amount);
+      out.push(o);
+    });
+    return out.slice(0, MAX_OFFERS).sort((a, b) => a.total.amount - b.total.amount);
+  }
   const offers: Offer[] = [];
   const seen = new Set<string>();
   for (const f of walk(data)) {
