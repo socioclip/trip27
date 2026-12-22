@@ -28,7 +28,7 @@ const env = (k: string) => (process.env[k] || "").trim();
 const MCP_URL = () => env("WEGO_MCP_URL") || "https://mcp.wego.com/public-app/v1/mcp";
 const LOGO = (code: string) => `https://assets.duffel.com/img/airlines/for-light-background/full-color-logo/${code}.svg`;
 const MAX_OFFERS = 80;
-const MAX_POLLS = 6;
+const MAX_POLLS = 8;
 const POLL_MS = 1500;
 const DEADLINE_MS = 25000;
 
@@ -173,16 +173,19 @@ function* walk(root: J, depth = 0): Generator<J> {
   for (const v of Object.values(root)) if (v && typeof v === "object") yield* walk(v, depth + 1);
 }
 
-/** The search ID to poll with, and whether Wego says the search is still running. */
-function searchState(data: J): { id?: string; done: boolean } {
-  let id: string | undefined;
-  let done = true;
-  for (const o of walk(data)) {
-    id ??= str(o.search_id, o.searchId, o.search?.id);
-    const status = String(o.status ?? o.state ?? "").toLowerCase();
-    if (o.complete === false || o.completed === false || o.done === false || o.is_complete === false || o.isComplete === false || /pending|running|in_progress|progress|partial/.test(status)) done = false;
-  }
-  return { id, done };
+/**
+ * The search ID to poll with, whether Wego is still filling the search in, and
+ * how long it asks us to wait. Wego replies e.g.
+ *   { trips: [], search: { id }, status: "created", pollAgainInSeconds: 5 }
+ * and keeps asking to poll until the search settles.
+ */
+function searchState(data: J): { id?: string; done: boolean; waitMs: number } {
+  const id = str(data?.search?.id, data?.searchId, data?.search_id);
+  const status = String(data?.status ?? "").toLowerCase();
+  const again = num(data?.pollAgainInSeconds);
+  const finished = /^(complete|completed|done|finished|final)$/.test(status);
+  const done = finished || (!(again > 0) && !/created|pending|running|progress|partial|searching/.test(status));
+  return { id, done, waitMs: again > 0 ? Math.min(again, 5) * 1000 : POLL_MS };
 }
 
 /** "2026-10-28T22:30:00+04:00" / "2026-10-28 22:30" -> "2026-10-28T22:30:00" (local, like other suppliers). */
@@ -372,13 +375,15 @@ async function runWegoSearch(p: SearchParams): Promise<Offer[]> {
   for (let i = 0; i < MAX_POLLS && Date.now() - started < DEADLINE_MS; i++) {
     const st = searchState(data);
     if (st.done || !st.id) break;
-    await new Promise((r) => setTimeout(r, POLL_MS));
+    await new Promise((r) => setTimeout(r, st.waitMs));
     data = await callTool("flights_search", { [idKey]: st.id, ...(args.currencyCode ? { currencyCode: args.currencyCode } : {}) });
     const next = toOffers(data, p);
     if (next.length >= offers.length) offers = next;
   }
 
-  if (!offers.length) console.warn("[wego] no fares parsed; sample:", JSON.stringify(data).slice(0, 1500), "args:", JSON.stringify(args));
+  const trips = Array.isArray(data?.trips) ? data.trips : [];
+  if (!offers.length) console.warn("[wego] no fares parsed; status:", data?.status, "trips:", trips.length, "sample:", JSON.stringify(trips[0] ?? data).slice(0, 2500), "args:", JSON.stringify(args));
+  else console.info("[wego] fares:", offers.length, "from trips:", trips.length, "status:", data?.status);
   return offers;
 }
 
