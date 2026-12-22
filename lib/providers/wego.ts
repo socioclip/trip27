@@ -127,7 +127,6 @@ async function toolSchema(name: string): Promise<Record<string, J>> {
     const r = await rpc("tools/list", {});
     const tools: Record<string, J> = {};
     for (const t of r?.tools || []) tools[t.name] = t.inputSchema || {};
-    console.info("[wego] flights_search schema:", JSON.stringify(tools.flights_search || {}).slice(7000, 14000));
     g.__t27WegoTools = { at: Date.now(), tools };
   }
   return g.__t27WegoTools.tools[name]?.properties || {};
